@@ -1,10 +1,13 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "./maro_malloc.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
 #define ALIGNMENT 8
 
 block_header_t *free_list_head = NULL;
+
+pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int are_blocks_adjacent(block_header_t *p, block_header_t *q) {
   if (p == NULL || q == NULL) {
@@ -33,8 +36,6 @@ block_header_t *add_to_sorted_free_list(block_header_t *free_block) {
       prev = curr;
       curr = curr->next_free;
     }
-    printf("  -> Found position: prev=%p, curr=%p\n relative to free_block",
-           prev, curr);
     if (are_blocks_adjacent(prev, free_block) == 1 &&
         are_blocks_adjacent(free_block, curr) == 1) {
       printf("  -> Case 1: Both adjacent\n");
@@ -105,33 +106,39 @@ void *maro_malloc(size_t size) {
     return NULL;
   }
   size_t block_size = sizeof(block_header_t) + size;
-  printf("======= block size before padding === %zu:\n", block_size);
   if (block_size % ALIGNMENT != 0) {
     block_size += ALIGNMENT - (block_size % ALIGNMENT);
-    printf("======= block size after padding ===== %zu:\n", block_size);
   }
-  printf("maro_malloc block size is %zu\n", block_size);
+
+  void *result = NULL;
+
+  pthread_mutex_lock(&heap_lock);
+
   block_header_t *free_available = find_free_memory(block_size);
   if (free_available != NULL) {
     free_available->is_free = 0;
     free_available->next_free = NULL;
-    return free_available + 1;
+    result = free_available + 1;
+    goto out;
   }
   void *heap_end = sbrk(0);
   uintptr_t addr = (uintptr_t)heap_end;
   if (addr % ALIGNMENT != 0) {
     void *padding = sbrk(ALIGNMENT - (addr % ALIGNMENT));
     if (padding == (void *)-1) {
-      return NULL;
+      goto out;
     }
   }
   block_header_t *block = sbrk(block_size);
   if (block == (void *)-1) {
-    return NULL;
+    goto out;
   }
   block->size = block_size;
   block->is_free = 0;
-  return block + 1;
+  result = block + 1;
+out:
+  pthread_mutex_unlock(&heap_lock);
+  return result;
 }
 
 void maro_free(void *p) {
@@ -141,21 +148,26 @@ void maro_free(void *p) {
 
   block_header_t *header = (block_header_t *)p - 1;
 
-  if (header->is_free == 1)
-    return;
+  pthread_mutex_lock(&heap_lock);
+
+  if (header->is_free == 1) {
+    goto out;
+  }
 
   void *block_end = (char *)header + header->size;
 
   if (block_end == sbrk(0)) {
     printf("  -> Returning to OS\n");
+    header->is_free = 1;
     sbrk(-(header->size));
     if (sbrk(0) == block_end)
       add_to_sorted_free_list(header);
-    header->is_free = 1;
-    return;
+    goto out;
   }
 
   header->is_free = 1;
   printf("  -> Adding to free list\n");
   add_to_sorted_free_list(header);
+out:
+  pthread_mutex_unlock(&heap_lock);
 }
