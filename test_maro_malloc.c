@@ -40,6 +40,14 @@ static int is_free_list_sorted(void) {
   return 1;
 }
 
+static size_t get_aligned_memory_block(size_t req_size) {
+  size_t block_size = sizeof(block_header_t) + req_size;
+  if (block_size % ALIGNMENT != 0) {
+    block_size += ALIGNMENT - (block_size % ALIGNMENT);
+  }
+  return block_size;
+}
+
 /* Test: Allocate memory successfully */
 static MunitResult test_malloc_basic(const MunitParameter params[],
                                      void *data) {
@@ -815,6 +823,77 @@ static MunitResult test_split_block_is_aligned(const MunitParameter params[],
   return MUNIT_OK;
 }
 
+static MunitResult test_realloc_success_path(const MunitParameter params[],
+                                             void *data) {
+  (void)params;
+  (void)data;
+  int *nums = (int *)maro_malloc(100);
+  int to_consume = 10;
+  for (int i = 0; i < to_consume; i++) {
+    nums[i] = i + 1;
+  }
+  int *new_nums = (int *)maro_realloc(nums, 120);
+  int match = 0;
+  for (int i = 0; i < to_consume; i++) {
+    if (new_nums[i] != i + 1) {
+      match = 1;
+      break;
+    }
+  }
+
+  munit_assert_int(match, ==, 0);
+  maro_free(new_nums);
+  return MUNIT_OK;
+}
+
+static MunitResult test_realloc_fail_path(const MunitParameter params[],
+                                          void *data) {
+  (void)params;
+  (void)data;
+  int *nums = (int *)maro_malloc(100);
+  int to_consume = 10;
+  for (int i = 0; i < to_consume; i++) {
+    nums[i] = i + 1;
+  }
+  int *new_nums = (int *)maro_realloc(nums, 90);
+  munit_assert_ptr(new_nums, ==, NULL);
+  maro_free(new_nums);
+  return MUNIT_OK;
+}
+
+static MunitResult test_realloc_from_heap_end(const MunitParameter params[],
+                                              void *data) {
+  (void)params;
+  (void)data;
+  reset_free_list();
+  void *p = maro_malloc(100);
+  block_header_t *header = (block_header_t *)p - 1;
+  munit_assert_ptr((char *)header + header->size, ==, sbrk(0));
+  void *q = maro_realloc(p, 120);
+  block_header_t *header_q = (block_header_t *)q - 1;
+  munit_assert_ptr((char *)header_q + header_q->size, ==, sbrk(0));
+  maro_free(p);
+  maro_free(q);
+  return MUNIT_OK;
+}
+
+static MunitResult
+test_realloc_from_adjacent_free(const MunitParameter params[], void *data) {
+  (void)params;
+  (void)data;
+  reset_free_list();
+  block_header_t *p = (block_header_t *)maro_malloc(100);
+  block_header_t *q = (block_header_t *)maro_malloc(100);
+  maro_free(q);
+  munit_assert_ptr(q - 1, ==, find_free_memory(get_aligned_memory_block(100)));
+  void *new_p = maro_realloc(p, 130);
+  munit_assert_not_null(find_free_memory(get_aligned_memory_block(40)));
+  maro_free(p);
+  maro_free(new_p);
+  reset_free_list();
+  return MUNIT_OK;
+}
+
 static MunitTest test_suite_tests[] = {
     {(char *)"/malloc_basic", test_malloc_basic, NULL, NULL,
      MUNIT_TEST_OPTION_NONE, NULL},
@@ -875,6 +954,14 @@ static MunitTest test_suite_tests[] = {
      MUNIT_TEST_OPTION_NONE, NULL},
     {(char *)"/split_block_in_free_memory_is_aligned",
      test_split_block_is_aligned, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL},
+    {(char *)"/test_realloc_success_path", test_realloc_success_path, NULL,
+     NULL, MUNIT_TEST_OPTION_NONE, NULL},
+    {(char *)"/test_realloc_fail_path", test_realloc_fail_path, NULL, NULL,
+     MUNIT_TEST_OPTION_NONE, NULL},
+    {(char *)"/test_realloc_from_heap_end", test_realloc_from_heap_end, NULL,
+     NULL, MUNIT_TEST_OPTION_NONE, NULL},
+    {(char *)"/test_realloc_from_adjacent_free",
+     test_realloc_from_adjacent_free, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL},
     {NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL}};
 
 static const MunitSuite test_suite = {(char *)"/maro_malloc", test_suite_tests,

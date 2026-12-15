@@ -2,6 +2,7 @@
 #include "./maro_malloc.h"
 #include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #define ALIGNMENT 8
 
@@ -9,7 +10,7 @@ block_header_t *free_list_head = NULL;
 
 pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int are_blocks_adjacent(block_header_t *p, block_header_t *q) {
+int are_blocks_adjacent(block_header_t *p, void *q) {
   if (p == NULL || q == NULL) {
     return 0;
   }
@@ -18,6 +19,18 @@ int are_blocks_adjacent(block_header_t *p, block_header_t *q) {
     return 1;
   }
   return 0;
+}
+
+block_header_t *split_block_by_required_size(block_header_t *free_block,
+                                             size_t required_size) {
+
+  size_t available_size = free_block->size;
+  free_block->size = required_size;
+  block_header_t *tmp = (block_header_t *)((char *)free_block + required_size);
+  tmp->size = available_size - required_size;
+  tmp->is_free = 1;
+  add_to_sorted_free_list(tmp);
+  return free_block;
 }
 
 block_header_t *add_to_sorted_free_list(block_header_t *free_block) {
@@ -85,12 +98,7 @@ block_header_t *find_free_memory(size_t size) {
         prev->next_free = curr->next_free;
       }
       if (curr->size > size && (curr->size - size) > sizeof(block_header_t)) {
-        size_t available_size = curr->size;
-        curr->size = size;
-        block_header_t *tmp = (block_header_t *)((char *)curr + size);
-        tmp->size = available_size - size;
-        tmp->is_free = 1;
-        add_to_sorted_free_list(tmp);
+        return split_block_by_required_size(curr, size);
       }
       return curr;
     } else {
@@ -146,6 +154,7 @@ void maro_free(void *p) {
     return;
   }
 
+  // p -> [0,0,0|0,0,0,0,0]
   block_header_t *header = (block_header_t *)p - 1;
 
   pthread_mutex_lock(&heap_lock);
@@ -170,4 +179,63 @@ void maro_free(void *p) {
   add_to_sorted_free_list(header);
 out:
   pthread_mutex_unlock(&heap_lock);
+}
+
+// 2->4.2->5->6
+
+// 3->4.1
+
+int is_adjacent_block_free(block_header_t *p, void *q) {
+  if (p == NULL || q == NULL)
+    return 1;
+  int is_adjacent = are_blocks_adjacent(p, q);
+  if (is_adjacent == 1)
+    return 1;
+  if (((block_header_t *)q)->is_free == 0)
+    return 0;
+  return 1;
+}
+
+void *maro_realloc(void *p, size_t size) {
+  if (p == NULL || size < 0) {
+    return NULL;
+  }
+  // either p is at heap's end, or it is next to another element that's either
+  // occupied or free. if it's at heap's end, then we allocate the balance size,
+  // which requested - existing and merge that to p. else, we check if the
+  // adjacent block is free, if yes, then merge that to p, else continue the
+  // exisitng way.
+  block_header_t *header = (block_header_t *)p - 1;
+  size_t user_data_size = header->size - sizeof(block_header_t);
+  if (user_data_size >= size) {
+    printf("\nINVALID: existing is >= to required size\n");
+    return NULL;
+  }
+  if ((char *)header + header->size == sbrk(0)) {
+    size_t remaining_size = size - user_data_size;
+    void *block = sbrk((int)remaining_size);
+    if (block == (void *)-1) {
+      return NULL;
+    }
+    header->size = header->size + remaining_size;
+    return p;
+
+  } else if (is_adjacent_block_free(
+                 header, (block_header_t *)((char *)header + header->size)) ==
+             0) {
+    // split the free block if aval size is bigger than required size(the
+    // relative extra amount)
+    split_block_by_required_size(
+        (block_header_t *)((char *)header + header->size),
+        size - user_data_size);
+    header->size = header->size + (size - header->size);
+    return p;
+  } else {
+    block_header_t *new_ptr = (block_header_t *)maro_malloc(size);
+    if (new_ptr == NULL)
+      return NULL;
+    memcpy(new_ptr, p, user_data_size);
+    maro_free(p);
+    return new_ptr;
+  }
 }
