@@ -40,13 +40,6 @@ static int is_free_list_sorted(void) {
   return 1;
 }
 
-static size_t get_aligned_memory_block(size_t req_size) {
-  size_t block_size = sizeof(block_header_t) + req_size;
-  if (block_size % ALIGNMENT != 0) {
-    block_size += ALIGNMENT - (block_size % ALIGNMENT);
-  }
-  return block_size;
-}
 
 /* Test: Allocate memory successfully */
 static MunitResult test_malloc_basic(const MunitParameter params[],
@@ -130,6 +123,7 @@ static MunitResult test_free_list_reuse(const MunitParameter params[],
   block_header_t *header1 = (block_header_t *)p1 - 1;
 
   maro_free(p1); // Now p1 is NOT at edge, should go to free list
+  printf("\n\n free list head after free p1 %p \n\n", free_list_head);
 
   // Should be marked as free
   munit_assert_int(header1->is_free, ==, 1);
@@ -137,6 +131,8 @@ static MunitResult test_free_list_reuse(const MunitParameter params[],
   // Allocate same size - should reuse
   void *p2 = maro_malloc(100);
   munit_assert_not_null(p2);
+
+  printf("\n\n free list head after malloc p2 %p \n\n", free_list_head);
 
   // Should be the same block (or at least same header)
   block_header_t *header2 = (block_header_t *)p2 - 1;
@@ -511,6 +507,7 @@ static MunitResult test_split_block_basic(const MunitParameter params[],
 
   // Allocate small amount - should trigger split
   void *ptr2 = maro_malloc(100);
+  printf("\n ptr2 is not null %p\n\n", ptr2);
   munit_assert_not_null(ptr2);
 
   // Should have 1 free block (the remainder)
@@ -885,9 +882,12 @@ test_realloc_from_adjacent_free(const MunitParameter params[], void *data) {
   block_header_t *p = (block_header_t *)maro_malloc(100);
   block_header_t *q = (block_header_t *)maro_malloc(100);
   maro_free(q);
-  munit_assert_ptr(q - 1, ==, find_free_memory(get_aligned_memory_block(100)));
+  munit_assert_ptr(
+      q - 1, ==,
+      find_free_memory(get_aligned_memory_block(sizeof(block_header_t) + 100)));
   void *new_p = maro_realloc(p, 130);
-  munit_assert_not_null(find_free_memory(get_aligned_memory_block(40)));
+  munit_assert_not_null(
+      find_free_memory(get_aligned_memory_block(sizeof(block_header_t) + 40)));
   maro_free(p);
   maro_free(new_p);
   reset_free_list();

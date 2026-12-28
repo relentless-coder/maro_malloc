@@ -8,6 +8,11 @@
 
 block_header_t *free_list_head = NULL;
 
+static void reset_free_list(void) {
+  printf("------ RESETTING FREE LIST ----\n\n Existing Free List Head ===> %p\n\n", free_list_head);
+  free_list_head = NULL;
+}
+
 pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int are_blocks_adjacent(block_header_t *p, void *q) {
@@ -21,22 +26,27 @@ int are_blocks_adjacent(block_header_t *p, void *q) {
   return 0;
 }
 
-block_header_t *split_block_by_required_size(block_header_t *free_block,
+size_t get_aligned_memory_block(size_t block_size) {
+  if (block_size % ALIGNMENT != 0) {
+    block_size += ALIGNMENT - (block_size % ALIGNMENT);
+  }
+  return block_size;
+}
+
+block_header_t *split_block_by_required_size(block_header_t *free_block, block_header_t **remaining_block,
                                              size_t required_size) {
 
   size_t available_size = free_block->size;
   free_block->size = required_size;
-  block_header_t *tmp = (block_header_t *)((char *)free_block + required_size);
-  tmp->size = available_size - required_size;
-  tmp->is_free = 1;
-  add_to_sorted_free_list(tmp);
-  return free_block;
+  *remaining_block = (block_header_t *)((char *)free_block + required_size);
+  (*remaining_block)->size = available_size - required_size;
 }
 
 block_header_t *add_to_sorted_free_list(block_header_t *free_block) {
   if (free_block == NULL) {
     return NULL;
   }
+  free_block->is_free = 1;
   if (free_list_head == NULL) {
     printf("  -> Empty list, setting as head\n");
     free_list_head = free_block;
@@ -84,6 +94,25 @@ block_header_t *add_to_sorted_free_list(block_header_t *free_block) {
   return free_list_head;
 }
 
+block_header_t *get_prev_element_in_free_list(block_header_t *free_block) {
+  if (free_block == NULL) return NULL;
+
+  block_header_t *curr = free_list_head;
+  if (curr == NULL) return NULL;
+  while (curr != NULL && curr->next_free != free_block) {
+    curr = curr->next_free;
+  }
+
+  return curr;
+}
+
+void prevent_block_from_allocation(block_header_t *block_to_remove) {
+  block_header_t *prev = get_prev_element_in_free_list(block_to_remove);
+  if (prev != NULL) prev->next_free = block_to_remove->next_free;
+  block_to_remove->is_free = 0;
+  block_to_remove->next_free = NULL;
+}
+
 block_header_t *find_free_memory(size_t size) {
   if (free_list_head == NULL) {
     return NULL;
@@ -98,8 +127,12 @@ block_header_t *find_free_memory(size_t size) {
         prev->next_free = curr->next_free;
       }
       if (curr->size > size && (curr->size - size) > sizeof(block_header_t)) {
-        return split_block_by_required_size(curr, size);
+        block_header_t *remaining = NULL;
+        split_block_by_required_size(curr, &remaining, size);
+        printf("\n\nremaining block after split %p\n\n", remaining);
+        if (remaining != NULL) add_to_sorted_free_list(remaining);
       }
+      prevent_block_from_allocation(curr);
       return curr;
     } else {
       prev = curr;
@@ -114,9 +147,7 @@ void *maro_malloc(size_t size) {
     return NULL;
   }
   size_t block_size = sizeof(block_header_t) + size;
-  if (block_size % ALIGNMENT != 0) {
-    block_size += ALIGNMENT - (block_size % ALIGNMENT);
-  }
+  block_size = get_aligned_memory_block(block_size);
 
   void *result = NULL;
 
@@ -124,8 +155,6 @@ void *maro_malloc(size_t size) {
 
   block_header_t *free_available = find_free_memory(block_size);
   if (free_available != NULL) {
-    free_available->is_free = 0;
-    free_available->next_free = NULL;
     result = free_available + 1;
     goto out;
   }
@@ -167,14 +196,12 @@ void maro_free(void *p) {
 
   if (block_end == sbrk(0)) {
     printf("  -> Returning to OS\n");
-    header->is_free = 1;
     sbrk(-(header->size));
     if (sbrk(0) == block_end)
       add_to_sorted_free_list(header);
     goto out;
   }
 
-  header->is_free = 1;
   printf("  -> Adding to free list\n");
   add_to_sorted_free_list(header);
 out:
@@ -187,13 +214,13 @@ out:
 
 int is_adjacent_block_free(block_header_t *p, void *q) {
   if (p == NULL || q == NULL)
-    return 1;
-  int is_adjacent = are_blocks_adjacent(p, q);
-  if (is_adjacent == 1)
-    return 1;
-  if (((block_header_t *)q)->is_free == 0)
     return 0;
-  return 1;
+  int is_adjacent = are_blocks_adjacent(p, q);
+  if (is_adjacent == 0)
+    return 0;
+  if (((block_header_t *)q)->is_free == 1)
+    return 1;
+  return 0;
 }
 
 void *maro_realloc(void *p, size_t size) {
@@ -211,24 +238,29 @@ void *maro_realloc(void *p, size_t size) {
     printf("\nINVALID: existing is >= to required size\n");
     return NULL;
   }
-  if ((char *)header + header->size == sbrk(0)) {
-    size_t remaining_size = size - user_data_size;
-    void *block = sbrk((int)remaining_size);
+  size_t required_aligned_block =
+      get_aligned_memory_block(size - user_data_size);
+  char *adjacent_addr = (char *)header + header->size;
+
+  if (adjacent_addr == sbrk(0)) {
+    void *block = sbrk((int)required_aligned_block);
     if (block == (void *)-1) {
       return NULL;
     }
-    header->size = header->size + remaining_size;
+    header->size = header->size + required_aligned_block;
     return p;
 
   } else if (is_adjacent_block_free(
-                 header, (block_header_t *)((char *)header + header->size)) ==
-             0) {
-    // split the free block if aval size is bigger than required size(the
-    // relative extra amount)
+                 header, (block_header_t *)adjacent_addr) ==
+             1) {
+    block_header_t *remaining = NULL;
     split_block_by_required_size(
-        (block_header_t *)((char *)header + header->size),
-        size - user_data_size);
-    header->size = header->size + (size - header->size);
+        (block_header_t*)adjacent_addr,
+        remaining,
+        required_aligned_block);
+    header->size = header->size + required_aligned_block;
+    if (remaining != NULL) add_to_sorted_free_list(remaining);
+    prevent_block_from_allocation((block_header_t*)adjacent_addr);
     return p;
   } else {
     block_header_t *new_ptr = (block_header_t *)maro_malloc(size);

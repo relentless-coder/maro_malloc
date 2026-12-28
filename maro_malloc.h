@@ -34,5 +34,10 @@ int are_blocks_adjacent(block_header_t *p, void *q);
 
 int is_adjacent_block_free(block_header_t *p, void *q);
 
-block_header_t* split_block_by_required_size(block_header_t *free_block,
-                                 size_t required_size);
+block_header_t *split_block_by_required_size(block_header_t *free_block, block_header_t **remaining_block,
+                                             size_t required_size);
+size_t get_aligned_memory_block(size_t block_size);
+
+void prevent_block_from_allocation(block_header_t *block_to_remove);
+
+block_header_t *get_prev_element_in_free_list(block_header_t *free_block);
