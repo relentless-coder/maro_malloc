@@ -33,7 +33,7 @@ size_t get_aligned_memory_block(size_t block_size) {
   return block_size;
 }
 
-block_header_t *split_block_by_required_size(block_header_t *free_block, block_header_t **remaining_block,
+void split_block_by_required_size(block_header_t *free_block, block_header_t **remaining_block,
                                              size_t required_size) {
 
   size_t available_size = free_block->size;
@@ -47,6 +47,7 @@ block_header_t *add_to_sorted_free_list(block_header_t *free_block) {
     return NULL;
   }
   free_block->is_free = 1;
+  printf("\n\n free_block is free ?? ans: %zu\n\n", free_block->is_free);
   if (free_list_head == NULL) {
     printf("  -> Empty list, setting as head\n");
     free_list_head = free_block;
@@ -213,11 +214,13 @@ out:
 // 3->4.1
 
 int is_adjacent_block_free(block_header_t *p, void *q) {
+  printf("\n\n ADJACENT BLOCK p %p\n q %p\n %zu\n\n", p, q, p->size);
   if (p == NULL || q == NULL)
     return 0;
   int is_adjacent = are_blocks_adjacent(p, q);
   if (is_adjacent == 0)
     return 0;
+  printf("\n\n block_header q is free %zu\n\n", ((block_header_t *)q)->is_free);
   if (((block_header_t *)q)->is_free == 1)
     return 1;
   return 0;
@@ -256,7 +259,7 @@ void *maro_realloc(void *p, size_t size) {
     block_header_t *remaining = NULL;
     split_block_by_required_size(
         (block_header_t*)adjacent_addr,
-        remaining,
+        &remaining,
         required_aligned_block);
     header->size = header->size + required_aligned_block;
     if (remaining != NULL) add_to_sorted_free_list(remaining);
